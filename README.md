@@ -19,6 +19,10 @@ Get the files from the Releases page. There is nothing to install.
 - **Windows**: unpack the `.zip` and open `mass-move.exe`. The program is not signed, so Windows may ask to confirm the first time.
 - **Linux**: unpack the `.tar.gz` and run `./mass-move` (glibc 2.36 or newer: Debian 12, Ubuntu 23.04…).
 
+From 0.1.1 on the app updates itself. When it starts it asks GitHub for the latest release (nothing else is sent) and installs it
+only if you say yes. If you answer "Later", that version is not announced again: it waits in the button at the bottom left, which
+otherwise looks for updates.
+
 ## What it does with your files
 
 - **Nothing is overwritten.** If a name is taken, the file gets a number: `clip (1).mp4`.
@@ -43,6 +47,7 @@ With [Rust](https://rustup.rs):
 | `src/mover.rs` | finds the files and moves them |
 | `src/formats.rs` | the file types and how names are matched |
 | `src/store.rs` | presets and last operation |
+| `src/update.rs`, `src/app/updater.rs` | finds, checks and installs new versions |
 | `src/app.rs`, `src/widgets.rs`, `src/theme.rs` | the window |
 | `src/lang.rs` | Italian and English |
 | `tools/make_icons.py` | makes the app icon and the icon fonts |

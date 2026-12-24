@@ -1,6 +1,7 @@
 //! The whole window, driven by clicks as a person would, on temporary folders.
 
-use super::*;
+use super::{updater::Stage, *};
+use crate::update::{Package, Release, tests::{serve, sum, tar_gz}};
 use egui_kittest::{Harness, kittest::{NodeT, Queryable}};
 use std::{fs, path::Path};
 use tempfile::TempDir;
@@ -143,6 +144,76 @@ fn nothing_can_start_when_something_is_wrong() {
     assert!(from.join("a.mp4").exists());
 }
 
+fn release(package: Option<Package>) -> Release {
+    Release { version: "9.0".into(), page: String::new(), package }
+}
+
+#[test]
+fn looking_for_updates_tells_what_came_out() {
+    let mut h = open(Store::default(), false);
+    for (ask, words) in [
+        ((|| Ok(None)) as fn() -> _, "Hai già l'ultima versione"),
+        (|| Err("offline".into()), "Ricerca non riuscita: GitHub non risponde"),
+    ] {
+        h.state_mut().updater.ask = ask;
+        h.state_mut().snack.0.clear();
+        click(&mut h, "Cerca aggiornamenti");
+        wait(&mut h, words, |a| a.snack.0 == words);
+        h.get_by_label("Cerca aggiornamenti");
+    }
+}
+
+#[test]
+fn a_notice_put_off_leaves_the_button() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("presets.json");
+    let found = || Ok(Some(release(Some(Package { url: String::new(), size: 0, sha256: String::new() }))));
+    let mut h = open(Store::load_from(file.clone()), false);
+    h.state_mut().updater.ask = found;
+    let ctx = h.ctx.clone();
+    h.state_mut().look_for_update(&ctx, false);
+    wait(&mut h, "notice", |a| a.sheet.is_some());
+    h.get_by_label("Installa");
+    click(&mut h, "Più tardi");
+    assert!(h.state().sheet.is_none());
+    h.get_by_label("Installa la versione 9.0");
+
+    // The next start: no notice for the same version, but the button is there.
+    let mut h = open(Store::load_from(file), false);
+    h.state_mut().updater.ask = found;
+    let ctx = h.ctx.clone();
+    h.state_mut().look_for_update(&ctx, false);
+    wait(&mut h, "found", |a| matches!(a.updater.stage, Stage::Found(_)));
+    assert!(h.state().sheet.is_none());
+    h.get_by_label("Installa la versione 9.0");
+}
+
+#[test]
+fn the_button_installs_and_a_bad_download_changes_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let program = tmp.path().join("mass-move");
+    fs::write(&program, "old").unwrap();
+    let pack = tar_gz(&[("v/mass-move", b"new program")]);
+    let mut h = open(Store::default(), false);
+    h.state_mut().updater.program = Some(program.clone());
+    let fetch = |h: &mut Window, sha256: String| {
+        let package = Package { size: pack.len() as u64, sha256, url: serve(pack.clone(), "x.tar.gz") };
+        h.state_mut().updater.stage = Stage::Found(release(Some(package)));
+        h.run_steps(5);
+        click(h, "Installa la versione 9.0");
+    };
+    fetch(&mut h, sum(b"something else"));
+    wait(&mut h, "failure", |a| matches!(a.updater.stage, Stage::Failed(_)) && a.sheet.is_some());
+    assert_eq!(fs::read(&program).unwrap(), b"old");
+    click(&mut h, "Chiudi");
+
+    fetch(&mut h, sum(&pack));
+    wait(&mut h, "installed", |a| matches!(a.updater.stage, Stage::Installed) && a.sheet.is_some());
+    assert_eq!(fs::read(&program).unwrap(), b"new program");
+    click(&mut h, "Più tardi");
+    h.get_by_label("Riavvia per aggiornare");
+}
+
 /// Draws the window into a folder, for the README and to look at it:
 /// MASS_MOVE_SHOTS=docs cargo test pictures -- --ignored
 #[test]
@@ -161,7 +232,7 @@ fn pictures() {
             preset("Stampa 3D", "Download", "Progetti/Stampa 3D", "gcode"),
         ],
         last: Some(job(&home.join("Immagini/Camera"), &home.join("Video/Camera"), "mov")),
-        file: None,
+        ..Default::default()
     };
     let shot = |h: &mut Window, name: &str| {
         h.run_steps(30);
@@ -208,4 +279,17 @@ fn pictures() {
     h.step();
     ready(&mut h);
     shot(&mut h, "wrong");
+
+    let mut h = open(store, false);
+    let package = Some(Package { url: String::new(), size: 0, sha256: String::new() });
+    h.state_mut().updater.stage = Stage::Found(release(package.clone()));
+    h.state_mut().updater.notice = true;
+    shot(&mut h, "update-notice");
+    click(&mut h, "Più tardi");
+    h.remove_cursor();
+    shot(&mut h, "update-button");
+    h.state_mut().updater.stage = Stage::Loading(release(package), 0.6);
+    shot(&mut h, "update-loading");
+    h.state_mut().updater.stage = Stage::Installed;
+    shot(&mut h, "update-ready");
 }

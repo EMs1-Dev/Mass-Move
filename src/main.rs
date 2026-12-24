@@ -9,6 +9,7 @@ mod motion;
 mod mover;
 mod store;
 mod theme;
+mod update;
 mod widgets;
 
 use eframe::egui;

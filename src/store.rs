@@ -47,6 +47,8 @@ pub struct Preset {
 pub struct Store {
     pub presets: Vec<Preset>,
     pub last: Option<Job>,
+    /// The new version whose notice was put off: from then on only the button tells of it.
+    pub skipped: Option<String>,
     /// None in the tests: nothing is written.
     #[serde(skip)]
     pub file: Option<PathBuf>,

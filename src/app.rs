@@ -1,5 +1,7 @@
 //! The window: presets on the left, the choices on the right, the move at the bottom.
 
+mod updater;
+
 use crate::{
     formats, icons,
     lang::{files, folders, size, tr},
@@ -12,6 +14,7 @@ use crate::{
         text, width,
     },
 };
+use updater::Updater;
 use eframe::egui::{
     self, Align2, Color32, Context, CornerRadius, Frame, Id, Key, Painter, Rect, Role, ScrollArea, Sense, Stroke, TextEdit, TextureHandle,
     Ui, UiBuilder, ViewportCommand, WidgetInfo, pos2, vec2,
@@ -37,6 +40,7 @@ const VERSION: &str = match env!("CARGO_PKG_VERSION").as_bytes() {
 };
 
 const SIDEBAR: f32 = 288.0;
+const FOOTER: f32 = 72.0;
 const BAR: f32 = 92.0;
 const PAD: f32 = 28.0;
 
@@ -68,6 +72,8 @@ enum Sheet {
     /// Asks the name of a new preset.
     Name(String, Job),
     Failures,
+    /// A new version, or how its installation went.
+    Update,
 }
 
 type Wanted = (Option<PathBuf>, Option<PathBuf>, Option<String>);
@@ -90,6 +96,7 @@ pub struct App {
     picking: Option<Side>,
     picked: (Sender<Option<PathBuf>>, Receiver<Option<PathBuf>>),
     closing: bool,
+    updater: Updater,
     dark: bool,
     dark_rx: Option<Receiver<bool>>,
     light_colors: Colors,
@@ -102,7 +109,7 @@ impl App {
     pub fn start(ctx: &Context) -> Self {
         let mut app = Self::new(ctx, Store::load());
         let (tx, rx) = channel();
-        let ctx = ctx.clone();
+        let (ctx, update_ctx) = (ctx.clone(), ctx.clone());
         thread::spawn(move || {
             let mut last = None;
             loop {
@@ -118,6 +125,7 @@ impl App {
             }
         });
         app.dark_rx = Some(rx);
+        app.first_look(&update_ctx);
         app
     }
 
@@ -147,6 +155,7 @@ impl App {
             picking: None,
             picked: channel(),
             closing: false,
+            updater: Updater::new(),
             dark: false,
             dark_rx: None,
             light_colors: theme::palette(false),
@@ -272,6 +281,7 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
         self.look(ctx);
+        self.update_news(ctx);
     }
 
     /// Keeps the preview in step with the choices.
@@ -365,7 +375,7 @@ impl App {
         let name = text(ui.painter(), pos2(head.right() + 12.0, head.center().y), Align2::LEFT_CENTER, "Mass Move", display(21.0), c.on_surface, w);
         text(ui.painter(), pos2(name.right() + 8.0, name.bottom() - 3.0), Align2::LEFT_BOTTOM, VERSION, body(12.5), c.on_surface_variant, 60.0);
 
-        let list = Rect::from_min_max(pos2(area.left(), head.bottom() + 14.0), area.max);
+        let list = Rect::from_min_max(pos2(area.left(), head.bottom() + 14.0), area.max - vec2(0.0, FOOTER));
         let current = self.job();
         let mut inner = ui.new_child(UiBuilder::new().max_rect(list).id_salt("presets"));
         let (mut open, mut delete) = (None, None);
@@ -397,6 +407,7 @@ impl App {
             }
             ui.allocate_exact_size(vec2(10.0, 16.0), Sense::hover());
         });
+        self.update_button(ui, Rect::from_min_size(pos2(left, area.bottom() - FOOTER + 10.0), vec2(w, 44.0)));
         if self.running.is_some() {
             return;
         }
@@ -757,6 +768,7 @@ impl App {
                     }
                 }
             }
+            Sheet::Update => close = self.update_sheet(ctx, id, opened),
             Sheet::Failures => {
                 let Some((report, _)) = &self.report else { return };
                 close = dialog(ctx, id, opened, vec2(600.0, 440.0), |ui, r| {
@@ -883,6 +895,10 @@ fn summary(r: &Report) -> (String, String) {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.draw(ui);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.updater.start_again();
     }
 }
 
