@@ -1,0 +1,18 @@
+# Rust
+target/
+
+# Pacchetti creati da build-all.sh
+dist/
+
+# Editor e sistema
+.idea/
+*.iml
+.vscode/
+__pycache__/
+.DS_Store
+Thumbs.db
+desktop.ini
+.directory
+*.log
+*.tmp
+*~

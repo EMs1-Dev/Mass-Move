@@ -1,0 +1,97 @@
+# Crea una release su GitHub ogni volta che fai il push di un tag "v*" (es. v0.1):
+# controlla che il tag corrisponda alla versione, esegue i test su Linux e Windows,
+# compila i pacchetti Linux e Windows e li allega alla release.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  versione:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # Il tag v0.1 vuole "0.1.0" in Cargo.toml (Cargo chiede tre numeri).
+      - name: Controlla che il tag corrisponda alla versione
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          version=$(grep -m1 -oP '^version\s*=\s*"\K[^"]+' Cargo.toml)
+          if [ "$version" != "$tag" ] && [ "$version" != "$tag.0" ]; then
+            echo "::error::Il tag è $GITHUB_REF_NAME ma version in Cargo.toml è $version"
+            exit 1
+          fi
+          if ! grep -qxF "## $tag" CHANGELOG.md; then
+            echo "::error::In CHANGELOG.md manca la sezione \"## $tag\" con le novità"
+            exit 1
+          fi
+
+  # Lo spostamento dei file usa funzioni diverse su Windows: lì va provato davvero.
+  test-windows:
+    needs: versione
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked
+
+  pacchetti:
+    needs: versione
+    runs-on: ubuntu-latest
+    # Debian 12: la sua glibc (2.36) fa partire il programma anche su distro non recentissime.
+    container: rust:1-bookworm
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Installa gli strumenti
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends mingw-w64 zip
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Pacchetti Linux e Windows
+        run: bash build-all.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pacchetti
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          if-no-files-found: error
+
+  release:
+    needs: [test-windows, pacchetti]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+
+      - name: Pubblica la release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # Le novità di questa versione: da "## 0.1" al titolo "## " successivo.
+          awk -v v="## ${GITHUB_REF_NAME#v}" '$0 == v { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" files/* \
+            --title "Mass Move ${GITHUB_REF_NAME#v}" \
+            --notes-file notes.md \
+            --verify-tag

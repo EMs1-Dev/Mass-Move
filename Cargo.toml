@@ -1,0 +1,33 @@
+[package]
+name = "mass-move"
+version = "0.1.0"
+edition = "2024"
+description = "Moves every file of one type out of a folder and its subfolders into another folder"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/EMs1-Dev/Mass-Move"
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "wayland", "x11", "accesskit", "clipboard", "system_fonts"] }
+material-colors = "0.5"
+image = { version = "0.25", default-features = false, features = ["png"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rfd = "0.18"
+dirs = "6"
+walkdir = "2"
+open = "5"
+dark-light = "2"
+sys-locale = "0.3"
+
+[dev-dependencies]
+egui_kittest = { version = "0.38", features = ["eframe", "wgpu"] }
+tempfile = "3"
+
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+strip = true
