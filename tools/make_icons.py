@@ -15,7 +15,7 @@ root = Path(__file__).resolve().parent.parent
 assets = root / "assets"
 
 NAMES = """folder_open drive_file_move arrow_forward bookmark bookmark_add history delete movie
-image music_note description folder_zip edit check_circle error stop open_in_new update download restart_alt""".split()
+image music_note description folder_zip edit check_circle error stop open_in_new update download restart_alt search""".split()
 
 
 def app_icon():

@@ -2,13 +2,16 @@
 
 # Mass Move
 
-Moves every file of one type out of a folder, and all its subfolders, into another folder. For Linux and Windows.
+Moves files out of a folder, and all its subfolders, into another folder: those of one type, those with a word in the name, or both. For Linux and Windows.
 
 ![The window of Mass Move](docs/light-ready.png)
 
-Choose where the files are, where they should go and their type. The app tells how many it found; one more click moves them.
+Choose where the files are, where they should go and which ones: all the PDFs, everything with "receipt" in the name, or only the PDFs with "receipt" in the name. The app tells how many it found; one more click moves them.
 
 - **File types**: the common ones are ready to click, any other can be typed (`gcode`, `tar.gz`…). JPG also finds `.jpeg`, TIFF also `.tif`.
+  A second click on a type removes it.
+- **Name**: a word, or any piece of text, to look for anywhere in the file name, extension included. "Match case" decides whether
+  `Receipt` also finds `receipt` and `RECEIPT`. Without a type, files of every type are moved.
 - **Presets**: save a move you repeat and call it back with one click. The last operation is always listed, saved or not.
 - Italian on Italian systems, English elsewhere; light or dark like the system.
 
@@ -45,7 +48,7 @@ With [Rust](https://rustup.rs):
 | File | What it does |
 | --- | --- |
 | `src/mover.rs` | finds the files and moves them |
-| `src/formats.rs` | the file types and how names are matched |
+| `src/formats.rs` | the file types, and how names are matched by type and word |
 | `src/store.rs` | presets and last operation |
 | `src/update.rs`, `src/app/updater.rs` | finds, checks and installs new versions |
 | `src/app.rs`, `src/widgets.rs`, `src/theme.rs` | the window |

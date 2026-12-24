@@ -3,7 +3,8 @@
 mod updater;
 
 use crate::{
-    formats, icons,
+    formats::{self, Filter},
+    icons,
     lang::{files, folders, size, tr},
     motion::{EFFECTS, lerp, spring, spring_bool},
     mover::{self, Found, Problem, Progress, Report},
@@ -76,7 +77,7 @@ enum Sheet {
     Update,
 }
 
-type Wanted = (Option<PathBuf>, Option<PathBuf>, Option<String>);
+type Wanted = (Option<PathBuf>, Option<PathBuf>, Option<Filter>);
 
 pub struct App {
     store: Store,
@@ -85,6 +86,9 @@ pub struct App {
     extension: Option<String>,
     /// What is written in the field for other extensions.
     typed: String,
+    /// What is written in the field for the name.
+    word: String,
+    case_sensitive: bool,
     wanted: Wanted,
     preview: Preview,
     running: Option<Running>,
@@ -145,6 +149,8 @@ impl App {
             destination: None,
             extension: None,
             typed: String::new(),
+            word: String::new(),
+            case_sensitive: false,
             wanted: Wanted::default(),
             preview: Preview::Idle,
             running: None,
@@ -166,15 +172,28 @@ impl App {
 
     // ---- what happens ----
 
+    /// None while there is nothing to look for, and while the format being typed is not valid:
+    /// without it the word alone would take files of every type.
+    fn filter(&self) -> Option<Filter> {
+        let word = self.word.trim();
+        if self.extension.is_none() && (word.is_empty() || !self.typed.trim().is_empty()) {
+            return None;
+        }
+        Some(Filter { extension: self.extension.clone(), word: word.to_owned(), case_sensitive: self.case_sensitive && !word.is_empty() })
+    }
+
     fn job(&self) -> Option<Job> {
-        Some(Job { source: self.source.clone()?, destination: self.destination.clone()?, extension: self.extension.clone()? })
+        Some(Job { source: self.source.clone()?, destination: self.destination.clone()?, filter: self.filter()? })
     }
 
     fn apply(&mut self, job: Job) {
-        self.typed = if formats::is_listed(&job.extension) { String::new() } else { job.extension.clone() };
+        let Filter { extension, word, case_sensitive } = job.filter;
+        self.typed = extension.clone().filter(|e| !formats::is_listed(e)).unwrap_or_default();
+        self.extension = extension;
+        self.word = word;
+        self.case_sensitive = case_sensitive;
         self.source = Some(job.source);
         self.destination = Some(job.destination);
-        self.extension = Some(job.extension);
     }
 
     fn say(&mut self, ctx: &Context, message: impl Into<String>) {
@@ -226,7 +245,7 @@ impl App {
             let (progress, cancel, ctx) = (progress.clone(), cancel.clone(), ctx.clone());
             thread::spawn(move || {
                 let mut shown: Option<Instant> = None;
-                let report = mover::run(&job.source, &job.destination, &job.extension, &cancel, |p| {
+                let report = mover::run(&job.source, &job.destination, &job.filter, &cancel, |p| {
                     if p.done == p.total || shown.is_none_or(|t| t.elapsed() > Duration::from_millis(40)) {
                         shown = Some(Instant::now());
                         *progress.lock().unwrap_or_else(PoisonError::into_inner) = p.clone();
@@ -287,18 +306,19 @@ impl App {
     /// Keeps the preview in step with the choices.
     fn look(&mut self, ctx: &Context) {
         let now = ctx.input(|i| i.time);
-        let wanted = (self.source.clone(), self.destination.clone(), self.extension.clone());
+        let wanted = (self.source.clone(), self.destination.clone(), self.filter());
         if wanted != self.wanted {
+            let enough = wanted.0.is_some() && wanted.2.is_some();
             self.wanted = wanted;
             self.report = None;
             if let Preview::Searching(cancel, _) = &self.preview {
                 cancel.store(true, Ordering::Relaxed);
             }
-            self.preview = if self.source.is_some() && self.extension.is_some() { Preview::Soon(now + 0.2) } else { Preview::Idle };
+            self.preview = if enough { Preview::Soon(now + 0.2) } else { Preview::Idle };
         }
         match &self.preview {
             Preview::Soon(at) if now >= *at && self.running.is_none() => {
-                let (Some(source), destination, Some(ext)) = self.wanted.clone() else {
+                let (Some(source), destination, Some(filter)) = self.wanted.clone() else {
                     self.preview = Preview::Idle;
                     return;
                 };
@@ -306,7 +326,7 @@ impl App {
                 let (tx, rx) = channel();
                 let (stop, ctx) = (cancel.clone(), ctx.clone());
                 thread::spawn(move || {
-                    if let Some(found) = mover::scan(&source, destination.as_deref(), &ext, &stop) {
+                    if let Some(found) = mover::scan(&source, destination.as_deref(), &filter, &stop) {
                         let _ = tx.send(found);
                         ctx.request_repaint();
                     }
@@ -400,8 +420,8 @@ impl App {
             if self.store.presets.is_empty() {
                 let (r, _) = ui.allocate_exact_size(vec2(area.width(), 96.0), Sense::hover());
                 let words = tr(
-                    "Scegli le cartelle e il tipo di file, poi «Salva preset»: la prossima volta basterà un clic qui.",
-                    "Choose the folders and the file type, then “Save preset”: next time one click here is enough.",
+                    "Scegli le cartelle e quali file spostare, poi «Salva preset»: la prossima volta basterà un clic qui.",
+                    "Choose the folders and which files to move, then “Save preset”: next time one click here is enough.",
                 );
                 paragraph(ui.painter(), pos2(left + 6.0, r.top() + 2.0), Align2::LEFT_TOP, words, body(14.0), c.on_surface_variant, w - 12.0, 5);
             }
@@ -433,10 +453,10 @@ impl App {
         let (row, _) = ui.allocate_exact_size(vec2(w, 74.0), Sense::hover());
         let rect = Rect::from_min_size(pos2(left, row.top()), vec2(w, 68.0));
         let route = job.route();
-        let ext = format!(".{}", job.extension);
+        let what = job.filter.short();
         let spoken = match name {
             Some(n) => n.to_owned(),
-            None => format!("{}: {ext}, {route}", tr("Ultima operazione", "Last operation")),
+            None => format!("{}: {what}, {route}", tr("Ultima operazione", "Last operation")),
         };
         let h = hit(ui, rect, id, &spoken);
         let on = spring_bool(ui.ctx(), id.with("on"), same, EFFECTS);
@@ -449,8 +469,8 @@ impl App {
         let x = rect.left() + 50.0;
         let room = rect.right() - x - if name.is_some() { 44.0 } else { 14.0 };
         let (title, below) = match name {
-            Some(n) => (n.to_owned(), format!("{ext} · {route}")),
-            None => (route, ext),
+            Some(n) => (n.to_owned(), format!("{what} · {route}")),
+            None => (route, what),
         };
         text(p, pos2(x, rect.top() + 24.0), Align2::LEFT_CENTER, &title, label(15.0), fg, room);
         text(p, pos2(x, rect.top() + 45.0), Align2::LEFT_CENTER, &below, body(13.0), soft, room);
@@ -460,7 +480,8 @@ impl App {
             remove = icon_button(ui, b, id.with("delete"), icons::DELETE, &format!("{} «{spoken}»", tr("Elimina", "Delete")), Look::Plain);
         }
         let clicked = h.r.clicked();
-        h.r.on_hover_text(format!("{}\n→ {}", job.source.display(), job.destination.display()));
+        let case = if job.filter.case_sensitive { tr(" (maiuscole distinte)", " (case-sensitive)") } else { "" };
+        h.r.on_hover_text(format!("{}{case}\n{}\n→ {}", job.filter.shown(), job.source.display(), job.destination.display()));
         (clicked, remove)
     }
 
@@ -484,9 +505,9 @@ impl App {
             self.folder(ui, to, Side::Destination);
 
             let (row, _) = ui.allocate_exact_size(vec2(area.width(), 62.0), Sense::hover());
-            text(ui.painter(), pos2(left, row.bottom() - 12.0), Align2::LEFT_BOTTOM, tr("Tipo di file", "File type"), display(20.0), c.on_surface, w);
+            text(ui.painter(), pos2(left, row.bottom() - 12.0), Align2::LEFT_BOTTOM, tr("Quali file", "Which files"), display(20.0), c.on_surface, w);
             self.types(ui, left, w);
-            ui.allocate_exact_size(vec2(10.0, 16.0), Sense::hover());
+            ui.allocate_exact_size(vec2(10.0, 8.0), Sense::hover());
         });
     }
 
@@ -553,6 +574,30 @@ impl App {
             icon(ui.painter(), pos2(left + 11.0, y), glyph, 21.0, false, c.on_surface_variant);
             text(ui.painter(), pos2(left + 32.0, y), Align2::LEFT_CENTER, name, label(14.5), c.on_surface_variant, names - 36.0);
         };
+
+        // The name first, with the switch for the case beside it, or below it in a small window.
+        let case = tr("Distingui maiuscole", "Match case");
+        let cw = chip_width(ui, case);
+        let beside = w - names - gap - cw >= 200.0;
+        let (row, _) = ui.allocate_exact_size(vec2(w, if beside { 48.0 } else { 48.0 + tall + gap }), Sense::hover());
+        label_at(ui, row.top() + 21.0, icons::SEARCH, tr("Nome", "Name"));
+        let room = if beside { (w - names - gap - cw).min(320.0) } else { w - names };
+        let field = Rect::from_min_size(pos2(left + names, row.top()), vec2(room, 42.0));
+        let used = !self.word.trim().is_empty();
+        let (bg, fg) = if used { (c.primary_container, c.on_primary_container) } else { (c.surface_container_highest, c.on_surface) };
+        let hint = tr("Contiene la parola, es. ricevuta", "Contains the word, e.g. receipt");
+        edit(ui, field, Id::unique("word"), &mut self.word, hint, tr("Parola nel nome", "Word in the name"), bg, fg, !busy);
+        let at = if beside { pos2(field.right() + gap, row.top() + 3.0) } else { pos2(field.left(), field.bottom() + gap) };
+        let r = chip(ui, Rect::from_min_size(at, vec2(cw, tall)), Id::unique("case"), case, Role::CheckBox, self.case_sensitive);
+        if r.clicked() && !busy {
+            self.case_sensitive = !self.case_sensitive;
+        }
+        r.on_hover_text(if self.case_sensitive {
+            tr("«Ricevuta» trova solo «Ricevuta»", "“Receipt” finds only “Receipt”")
+        } else {
+            tr("«Ricevuta» trova anche «ricevuta» e «RICEVUTA»", "“Receipt” also finds “receipt” and “RECEIPT”")
+        });
+
         for g in formats::groups() {
             // First where each chip goes, then the row as tall as it takes.
             let mut spots = vec![];
@@ -570,9 +615,14 @@ impl App {
             for (f, (at, cw)) in g.formats.iter().zip(spots) {
                 let rect = Rect::from_min_size(pos2(left + names, row.top()) + at, vec2(cw, tall));
                 let chosen = self.extension.as_deref() == Some(*f);
-                if chip(ui, rect, Id::unique(("format", *f)), &f.to_uppercase(), chosen) && !busy {
-                    self.extension = Some((*f).to_owned());
+                let r = chip(ui, rect, Id::unique(("format", *f)), &f.to_uppercase(), Role::CheckBox, chosen);
+                if r.clicked() && !busy {
+                    // A second click takes the choice back, to look for a word in files of every type.
+                    self.extension = (!chosen).then(|| (*f).to_owned());
                     self.typed.clear();
+                }
+                if chosen {
+                    r.on_hover_text(tr("Clicca di nuovo per togliere il formato", "Click again to remove the type"));
                 }
             }
         }
@@ -682,22 +732,23 @@ impl App {
                 button(ui, place(button_width(ui, keep, true)), id, Some(icons::BOOKMARK_ADD), keep, Look::Tonal, true)
             };
             if clicked {
-                let name = format!("{} {}", job.extension.to_uppercase(), job.route());
+                let name = format!("{} {}", job.filter.title(), job.route());
                 self.sheet = Some((Sheet::Name(name, job.clone()), ctx.input(|i| i.time)));
             }
         }
-        let ext = self.extension.as_deref().map(formats::shown).unwrap_or_default();
+        let what = self.filter().map(|f| f.shown()).unwrap_or_default();
         let mut color = c.on_surface;
         let (title, below) = match &self.preview {
             Preview::Idle => {
-                let next = match (&self.source, &self.destination, &self.extension) {
-                    (None, ..) => tr("Scegli la cartella sorgente", "Choose the source folder"),
-                    (_, None, _) => tr("Scegli la cartella di destinazione", "Choose the destination folder"),
-                    _ => tr("Scegli il tipo di file", "Choose the file type"),
+                let next = match (&self.source, &self.destination) {
+                    (None, _) => tr("Scegli la cartella sorgente", "Choose the source folder"),
+                    (_, None) => tr("Scegli la cartella di destinazione", "Choose the destination folder"),
+                    _ if !self.typed.trim().is_empty() => tr("Correggi il formato", "Correct the type"),
+                    _ => tr("Scegli un formato o scrivi una parola", "Choose a type or write a word"),
                 };
                 (next.to_owned(), String::new())
             }
-            Preview::Soon(_) | Preview::Searching(..) => (format!("{} {ext}…", tr("Cerco i file", "Looking for")), String::new()),
+            Preview::Soon(_) | Preview::Searching(..) => (format!("{} {what}…", tr("Cerco i file", "Looking for")), String::new()),
             Preview::Wrong(p) => {
                 color = c.error;
                 let words = match p {
@@ -714,11 +765,12 @@ impl App {
                     below = if below.is_empty() { words } else { format!("{below} · {words}") };
                 }
                 if f.files.is_empty() {
-                    (format!("{} {ext}", tr("Nessun file", "No files of type")), below)
+                    let none = if self.extension.is_some() { tr("Nessun file", "No files of type") } else { tr("Nessun file", "No files") };
+                    (format!("{none} {what}"), below)
                 } else if self.destination.is_none() {
-                    (format!("{} {ext}", files(f.files.len())), tr("Scegli la cartella di destinazione", "Choose the destination folder").to_owned())
+                    (format!("{} {what}", files(f.files.len())), tr("Scegli la cartella di destinazione", "Choose the destination folder").to_owned())
                 } else {
-                    (format!("{} {ext}", files(f.files.len())), below)
+                    (format!("{} {what}", files(f.files.len())), below)
                 }
             }
         };
@@ -823,8 +875,8 @@ fn edit(ui: &mut Ui, rect: Rect, id: Id, value: &mut String, hint: &str, name: &
         ui.painter().rect_stroke(rect, crate::widgets::radius(14.0), ring, egui::StrokeKind::Inside);
     }
     let field = rect.shrink2(vec2(16.0, 4.0));
-    let r = ui.put(
-        field,
+    // In a space of its own, so that what comes next is not moved.
+    let r = ui.new_child(UiBuilder::new().max_rect(field).id_salt(id)).add(
         TextEdit::singleline(value)
             .id(id)
             .interactive(enabled)

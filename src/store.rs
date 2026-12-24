@@ -1,5 +1,6 @@
 //! What the app remembers: the presets and the last operation.
 
+use crate::formats::Filter;
 use serde::{Deserialize, Serialize};
 use std::{
     fs, io,
@@ -11,8 +12,9 @@ use std::{
 pub struct Job {
     pub source: PathBuf,
     pub destination: PathBuf,
-    /// Without the dot, in lower case.
-    pub extension: String,
+    /// Written next to the folders, as "extension" was before there were words.
+    #[serde(flatten)]
+    pub filter: Filter,
 }
 
 impl Job {
@@ -101,7 +103,7 @@ mod tests {
     use super::*;
 
     fn job(a: &str, b: &str) -> Job {
-        Job { source: a.into(), destination: b.into(), extension: "mp4".into() }
+        Job { source: a.into(), destination: b.into(), filter: Filter { extension: Some("mp4".into()), ..Default::default() } }
     }
 
     #[test]
@@ -118,6 +120,21 @@ mod tests {
         assert_eq!(back, s);
         assert_eq!(back.presets.len(), 1);
         assert_eq!(back.presets[0].job.destination, PathBuf::from("/c"));
+    }
+
+    #[test]
+    fn presets_of_the_first_versions_are_understood() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("presets.json");
+        let old = r#"{"presets": [{"name": "Camera", "source": "/a", "destination": "/b", "extension": "mp4"}],
+            "last": {"source": "/x", "destination": "/y", "extension": "mp4"}, "skipped": null}"#;
+        fs::write(&file, old).unwrap();
+        let mut s = Store::load_from(file.clone());
+        assert_eq!(s.presets, [Preset { name: "Camera".into(), job: job("/a", "/b") }]);
+        assert_eq!(s.last, Some(job("/x", "/y")));
+        s.presets[0].job.filter = Filter { extension: None, word: "ricevuta".into(), case_sensitive: true };
+        s.save().unwrap();
+        assert_eq!(Store::load_from(file), s);
     }
 
     #[test]

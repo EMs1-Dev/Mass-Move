@@ -1,4 +1,5 @@
-//! Mass Move: moves every file of one type out of a folder and its subfolders into another folder.
+//! Mass Move: moves files, chosen by type or by a word in the name, out of a folder and its
+//! subfolders into another folder.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;

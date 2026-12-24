@@ -20,3 +20,4 @@ pub const OPEN_IN_NEW: &str = "\u{e89e}";
 pub const UPDATE: &str = "\u{e923}";
 pub const DOWNLOAD: &str = "\u{f090}";
 pub const RESTART_ALT: &str = "\u{f053}";
+pub const SEARCH: &str = "\u{ef7a}";

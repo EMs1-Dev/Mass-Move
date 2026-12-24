@@ -1,8 +1,8 @@
 [package]
 name = "mass-move"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
-description = "Moves every file of one type out of a folder and its subfolders into another folder"
+description = "Moves files, chosen by type or by a word in the name, out of a folder and its subfolders into another folder"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/EMs1-Dev/Mass-Move"
 
@@ -18,6 +18,7 @@ walkdir = "2"
 open = "5"
 dark-light = "2"
 sys-locale = "0.3"
+icu_normalizer = "2"
 # Updates from GitHub.
 ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }

@@ -50,8 +50,8 @@ build_linux() {
 [Desktop Entry]
 Type=Application
 Name=Mass Move
-Comment=Move every file of one type into one folder
-Comment[it]=Sposta tutti i file di un tipo in una sola cartella
+Comment=Move files into one folder, by type or by name
+Comment[it]=Sposta i file in una sola cartella, per tipo o per nome
 Exec=$name
 Icon=$name
 Terminal=false

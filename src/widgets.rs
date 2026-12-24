@@ -132,18 +132,18 @@ pub fn chip_width(ui: &Ui, name: &str) -> f32 {
     width(ui.painter(), name, label_font(14.0)) + 30.0
 }
 
-/// One of many choices. The chosen one is rounder and coloured.
-pub fn chip(ui: &Ui, rect: Rect, id: Id, name: &str, chosen: bool) -> bool {
+/// Something that can be chosen. When it is, it is rounder and coloured.
+pub fn chip(ui: &Ui, rect: Rect, id: Id, name: &str, role: Role, chosen: bool) -> Response {
     let c = th();
     let h = hit(ui, rect, id, name);
-    h.r.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, chosen, name));
+    h.r.widget_info(|| WidgetInfo::selected(role, true, chosen, name));
     let on = spring_bool(ui.ctx(), id.with("on"), chosen, FAST);
     let (bg, fg) = (mix(c.surface_container_highest, c.primary, on), mix(c.on_surface_variant, c.on_primary, on));
     let corner = lerp(lerp(10.0, rect.height() / 2.0, on), 6.0, h.press);
     fill(ui.painter(), rect, corner, state_layer(bg, fg, &h));
     focus_ring(ui, &h.r, rect, corner);
     text(ui.painter(), rect.center(), Align2::CENTER_CENTER, name, label_font(14.0), fg, rect.width());
-    h.r.clicked()
+    h.r
 }
 
 pub fn icon_button(ui: &Ui, rect: Rect, id: Id, glyph: &str, name: &str, look: Look) -> bool {

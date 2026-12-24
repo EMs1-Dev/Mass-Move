@@ -54,7 +54,14 @@ fn folders_with(files: &[&str]) -> (TempDir, PathBuf, PathBuf) {
 }
 
 fn job(source: &Path, destination: &Path, extension: &str) -> Job {
-    Job { source: source.into(), destination: destination.into(), extension: extension.into() }
+    Job { source: source.into(), destination: destination.into(), filter: Filter { extension: Some(extension.into()), ..Default::default() } }
+}
+
+fn write(h: &mut Window, field: &str, words: &str) {
+    h.get_by_label(field).focus();
+    h.step();
+    h.get_by_label(field).type_text(words);
+    h.run_steps(3);
 }
 
 #[test]
@@ -111,6 +118,58 @@ fn presets_are_saved_used_deleted_and_brought_back() {
     assert!(Store::load_from(file.clone()).presets.is_empty());
     click(&mut h, "Annulla");
     assert_eq!(Store::load_from(file).presets.len(), 1);
+}
+
+#[test]
+fn files_can_be_chosen_by_a_word_with_or_without_a_type() {
+    let (tmp, from, to) = folders_with(&["Ricevuta 1.pdf", "x/ricevuta 2.pdf", "x/RICEVUTA 3.jpg", "altro.pdf"]);
+    let file = tmp.path().join("presets.json");
+    let mut h = open(Store::load_from(file.clone()), false);
+    h.state_mut().source = Some(from.clone());
+    h.state_mut().destination = Some(to.clone());
+    write(&mut h, "Parola nel nome", " Ricevuta ");
+    ready(&mut h);
+    h.get_by_label("Sposta 3 file");
+    click(&mut h, "PDF");
+    ready(&mut h);
+    h.get_by_label("Sposta 2 file");
+    click(&mut h, "Distingui maiuscole");
+    ready(&mut h);
+    h.get_by_label("Sposta 1 file");
+
+    // A preset brings back the word and the case too.
+    click(&mut h, "Salva preset");
+    click(&mut h, "Salva");
+    let name = "PDF Ricevuta Camera → Video";
+    let filter = Filter { extension: Some("pdf".into()), word: "Ricevuta".into(), case_sensitive: true };
+    let saved = Job { source: from.clone(), destination: to.clone(), filter };
+    assert_eq!(Store::load_from(file).presets, [Preset { name: name.into(), job: saved.clone() }]);
+    click(&mut h, "Distingui maiuscole");
+    click(&mut h, "PDF"); // chosen already: any type again
+    ready(&mut h);
+    h.get_by_label("Sposta 3 file");
+    click(&mut h, name);
+    assert_eq!(h.state().job(), Some(saved));
+
+    ready(&mut h);
+    click(&mut h, "Sposta 1 file");
+    wait(&mut h, "report", |a| a.report.is_some());
+    assert!(to.join("Ricevuta 1.pdf").exists() && from.join("x/ricevuta 2.pdf").exists() && from.join("altro.pdf").exists());
+}
+
+#[test]
+fn a_wrong_format_never_widens_the_search() {
+    let (_tmp, from, to) = folders_with(&["ricevuta.pdf"]);
+    let mut h = open(Store::default(), false);
+    h.state_mut().source = Some(from);
+    h.state_mut().destination = Some(to);
+    write(&mut h, "Parola nel nome", "ricevuta");
+    ready(&mut h);
+    h.get_by_label("Sposta 1 file");
+    write(&mut h, "Altro formato", "pdf,jpg");
+    h.run_steps(25);
+    assert!(matches!(h.state().preview, Preview::Idle));
+    assert!(h.get_by_label("Sposta").accesskit_node().is_disabled());
 }
 
 #[test]
@@ -225,10 +284,12 @@ fn pictures() {
     let (_tmp, from, to) = folders_with(&names.iter().map(String::as_str).collect::<Vec<_>>());
     let home = Path::new("/home/anna");
     let preset = |name: &str, a: &str, b: &str, e: &str| Preset { name: name.into(), job: job(&home.join(a), &home.join(b), e) };
+    let mut receipts = preset("Ricevute", "Download", "Documenti/Ricevute", "pdf");
+    receipts.job.filter.word = "ricevuta".into();
     let store = Store {
         presets: vec![
             preset("Video della fotocamera", "Immagini/Camera", "Video/Fotocamera", "mp4"),
-            preset("Fatture", "Download", "Documenti/Fatture", "pdf"),
+            receipts,
             preset("Stampa 3D", "Download", "Progetti/Stampa 3D", "gcode"),
         ],
         last: Some(job(&home.join("Immagini/Camera"), &home.join("Video/Camera"), "mov")),
@@ -241,10 +302,10 @@ fn pictures() {
     for (dark, theme) in [(false, "light"), (true, "dark")] {
         let mut h = open(store.clone(), dark);
         shot(&mut h, &format!("{theme}-start"));
-        click(&mut h, "Video della fotocamera");
+        click(&mut h, "Ricevute");
         ready(&mut h);
         // Those folders do not exist: what the preview would say if they did.
-        h.state_mut().preview = Preview::Ready(Found { files: vec![Default::default(); 128], bytes: 21_400_000_000, folders: 12, unreadable: 0 });
+        h.state_mut().preview = Preview::Ready(Found { files: vec![Default::default(); 128], bytes: 38_400_000, folders: 12, unreadable: 0 });
         h.remove_cursor();
         shot(&mut h, &format!("{theme}-ready"));
     }
@@ -279,6 +340,12 @@ fn pictures() {
     h.step();
     ready(&mut h);
     shot(&mut h, "wrong");
+    let word = "una parola piuttosto lunga che non sta tutta nella finestra".into();
+    h.state_mut().apply(Job { filter: Filter { extension: None, word, case_sensitive: true }, ..job(&from, &to, "") });
+    h.set_size(egui::vec2(780.0, 520.0));
+    h.step();
+    ready(&mut h);
+    shot(&mut h, "small-word");
 
     let mut h = open(store, false);
     let package = Some(Package { url: String::new(), size: 0, sha256: String::new() });

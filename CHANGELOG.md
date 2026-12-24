@@ -2,6 +2,13 @@
 
 The release workflow publishes the section of the version being released.
 
+## 0.2
+
+- Files can be chosen by a word in the name too: alone, or together with a type (all the PDFs with "receipt" in the name).
+- "Match case" says whether "Receipt" also finds "receipt" and "RECEIPT". It is off unless you turn it on.
+- A second click on a type removes it, to look for the word in files of every type.
+- Presets and the last operation remember the word as well. Those you already have keep working.
+
 ## 0.1.1
 
 - The app updates itself: at the start it looks for a new version on GitHub, and installs it if you say yes.

@@ -1,7 +1,7 @@
 //! Finding the files and moving them. Nothing here ever replaces an existing
 //! file: a name that is already taken gets a number, "clip (1).mp4".
 
-use crate::formats;
+use crate::formats::Filter;
 use std::{
     collections::HashSet,
     ffi::OsString,
@@ -64,10 +64,10 @@ fn hidden(e: &DirEntry) -> bool {
     e.file_name().as_encoded_bytes().starts_with(b".")
 }
 
-/// Lists the files of type `ext` in `source` and everything below it. What is already in
+/// Lists the files that `filter` wants in `source` and everything below it. What is already in
 /// `destination` is left out, also when that folder is inside the source.
 /// None when `cancel` was set meanwhile.
-pub fn scan(source: &Path, destination: Option<&Path>, ext: &str, cancel: &AtomicBool) -> Option<Result<Found, Problem>> {
+pub fn scan(source: &Path, destination: Option<&Path>, filter: &Filter, cancel: &AtomicBool) -> Option<Result<Found, Problem>> {
     if !source.is_dir() {
         return Some(Err(Problem::NoSource));
     }
@@ -96,7 +96,7 @@ pub fn scan(source: &Path, destination: Option<&Path>, ext: &str, cancel: &Atomi
             continue;
         };
         // Links are not files: moving them would break them.
-        if !entry.file_type().is_file() || formats::split(&entry.file_name().to_string_lossy(), ext).is_none() {
+        if !entry.file_type().is_file() || !filter.matches(&entry.file_name().to_string_lossy()) {
             continue;
         }
         let size = entry.metadata().map_or(0, |m| m.len());
@@ -113,9 +113,9 @@ pub fn scan(source: &Path, destination: Option<&Path>, ext: &str, cancel: &Atomi
 }
 
 /// Moves everything `scan` finds, telling `on` how it goes.
-pub fn run(source: &Path, destination: &Path, ext: &str, cancel: &AtomicBool, mut on: impl FnMut(&Progress)) -> Result<Report, Problem> {
+pub fn run(source: &Path, destination: &Path, filter: &Filter, cancel: &AtomicBool, mut on: impl FnMut(&Progress)) -> Result<Report, Problem> {
     let mut report = Report::default();
-    let Some(found) = scan(source, Some(destination), ext, cancel) else {
+    let Some(found) = scan(source, Some(destination), filter, cancel) else {
         report.stopped = true;
         return Ok(report);
     };
@@ -131,7 +131,7 @@ pub fn run(source: &Path, destination: &Path, ext: &str, cancel: &AtomicBool, mu
         p.name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
         on(&p);
         let before = p.bytes;
-        let result = move_file(file, destination, ext, cancel, &mut |n| {
+        let result = move_file(file, destination, filter, cancel, &mut |n| {
             p.bytes += n;
             on(&p);
         });
@@ -162,14 +162,14 @@ pub fn run(source: &Path, destination: &Path, ext: &str, cancel: &AtomicBool, mu
 }
 
 /// Takes a free name in `dir` by creating an empty file there. True when it had to be numbered.
-fn reserve(dir: &Path, file: &Path, ext: &str) -> io::Result<(PathBuf, bool)> {
+fn reserve(dir: &Path, file: &Path, filter: &Filter) -> io::Result<(PathBuf, bool)> {
     let name = file.file_name().ok_or(ErrorKind::InvalidInput)?;
     for n in 0u32.. {
         let numbered: OsString = if n == 0 {
             name.to_owned()
         } else {
             let text = name.to_string_lossy();
-            let (stem, dot_ext) = formats::split(&text, ext).ok_or(ErrorKind::InvalidInput)?;
+            let (stem, dot_ext) = filter.parts(&text);
             format!("{stem} ({n}){dot_ext}").into()
         };
         let target = dir.join(numbered);
@@ -185,10 +185,10 @@ fn reserve(dir: &Path, file: &Path, ext: &str) -> io::Result<(PathBuf, bool)> {
     Err(ErrorKind::AlreadyExists.into())
 }
 
-fn move_file(file: &Path, dir: &Path, ext: &str, cancel: &AtomicBool, copied: &mut dyn FnMut(u64)) -> io::Result<bool> {
+fn move_file(file: &Path, dir: &Path, filter: &Filter, cancel: &AtomicBool, copied: &mut dyn FnMut(u64)) -> io::Result<bool> {
     // The file may have gone since it was found: then leave no trace of it.
     file.symlink_metadata()?;
-    let (target, renamed) = reserve(dir, file, ext)?;
+    let (target, renamed) = reserve(dir, file, filter)?;
     let result = match fs::rename(file, &target) {
         Err(e) if e.kind() == ErrorKind::CrossesDevices => copy_over(file, &target, cancel, copied),
         other => other,
@@ -278,6 +278,10 @@ mod tests {
 
     static GO: AtomicBool = AtomicBool::new(false);
 
+    fn mp4() -> Filter {
+        Filter { extension: Some("mp4".into()), ..Default::default() }
+    }
+
     struct Place {
         _tmp: TempDir,
         from: PathBuf,
@@ -309,10 +313,10 @@ mod tests {
     #[test]
     fn moves_one_type_from_every_subfolder() {
         let p = place(&[("a.mp4", "1"), ("x/b.MP4", "22"), ("x/y/z/c.mp4", "333"), ("x/photo.jpg", "4")]);
-        let found = scan(&p.from, Some(&p.to), "mp4", &GO).unwrap().unwrap();
+        let found = scan(&p.from, Some(&p.to), &mp4(), &GO).unwrap().unwrap();
         assert_eq!((found.files.len(), found.bytes, found.folders), (3, 6, 3));
         let mut last = Progress::default();
-        let r = run(&p.from, &p.to, "mp4", &GO, |p| last = p.clone()).unwrap();
+        let r = run(&p.from, &p.to, &mp4(), &GO, |p| last = p.clone()).unwrap();
         assert_eq!((r.moved, r.renamed, r.failed.len(), r.left), (3, 0, 0, 0));
         assert_eq!((last.done, last.total, last.bytes), (3, 3, 6));
         assert_eq!(names(&p.to), ["a.mp4", "b.MP4", "c.mp4"]);
@@ -325,7 +329,7 @@ mod tests {
         let p = place(&[("1/clip.mp4", "one"), ("2/clip.mp4", "two"), ("3/clip.mp4", "three")]);
         put(&p.to.join("clip.mp4"), "mine");
         fs::create_dir(p.to.join("clip (2).mp4")).unwrap();
-        let r = run(&p.from, &p.to, "mp4", &GO, |_| {}).unwrap();
+        let r = run(&p.from, &p.to, &mp4(), &GO, |_| {}).unwrap();
         assert_eq!((r.moved, r.renamed), (3, 3));
         let read = |n: &str| fs::read_to_string(p.to.join(n)).unwrap();
         assert_eq!(read("clip.mp4"), "mine");
@@ -335,10 +339,26 @@ mod tests {
     }
 
     #[test]
+    fn moves_by_word_whatever_the_type() {
+        let p = place(&[("La Ricevuta.pdf", "1"), ("x/ricevuta.pdf", "2"), ("x/RICEVUTA", "3"), ("y/RICEVUTA", "4"), ("ricevute/altro.pdf", "5")]);
+        put(&p.to.join("ricevuta.pdf"), "mine");
+        let word = Filter { word: "ricevuta".into(), ..Default::default() };
+        let exact = Filter { case_sensitive: true, ..word.clone() };
+        assert_eq!(scan(&p.from, None, &exact, &GO).unwrap().unwrap().files.len(), 1);
+        let r = run(&p.from, &p.to, &word, &GO, |_| {}).unwrap();
+        assert_eq!((r.moved, r.failed.len()), (4, 0));
+        assert_eq!(fs::read_to_string(p.to.join("ricevuta.pdf")).unwrap(), "mine");
+        assert_eq!(fs::read_to_string(p.to.join("ricevuta (1).pdf")).unwrap(), "2");
+        assert!(p.to.join("RICEVUTA (1)").exists());
+        // The word counts in the names of the files, not in those of the folders.
+        assert!(p.from.join("ricevute/altro.pdf").exists());
+    }
+
+    #[test]
     fn destination_inside_the_source_is_left_alone() {
         let p = place(&[("a.mp4", "1"), ("done/old.mp4", "2"), ("done/deep/older.mp4", "3")]);
         let to = p.from.join("done");
-        let r = run(&p.from, &to, "mp4", &GO, |_| {}).unwrap();
+        let r = run(&p.from, &to, &mp4(), &GO, |_| {}).unwrap();
         assert_eq!(r.moved, 1);
         assert_eq!(names(&to), ["a.mp4", "deep", "old.mp4"]);
     }
@@ -346,14 +366,14 @@ mod tests {
     #[test]
     fn destination_above_the_source_works() {
         let p = place(&[("in/x/a.mp4", "1")]);
-        assert_eq!(run(&p.from.join("in"), &p.from, "mp4", &GO, |_| {}).unwrap().moved, 1);
+        assert_eq!(run(&p.from.join("in"), &p.from, &mp4(), &GO, |_| {}).unwrap().moved, 1);
         assert_eq!(names(&p.from), ["a.mp4", "in"]);
     }
 
     #[test]
     fn hidden_things_stay() {
         let p = place(&[(".Trash-1000/files/a.mp4", "1"), (".b.mp4", "2"), ("c.mp4", "3")]);
-        assert_eq!(run(&p.from, &p.to, "mp4", &GO, |_| {}).unwrap().moved, 1);
+        assert_eq!(run(&p.from, &p.to, &mp4(), &GO, |_| {}).unwrap().moved, 1);
         assert_eq!(names(&p.to), ["c.mp4"]);
     }
 
@@ -361,7 +381,7 @@ mod tests {
     fn wrong_folders_are_reported() {
         let p = place(&[]);
         let none = p.from.join("none");
-        let problem = |s: &Path, d: &Path| run(s, d, "mp4", &GO, |_| {}).unwrap_err();
+        let problem = |s: &Path, d: &Path| run(s, d, &mp4(), &GO, |_| {}).unwrap_err();
         assert_eq!(problem(&none, &p.to), Problem::NoSource);
         assert_eq!(problem(&p.from, &none), Problem::NoDestination);
         assert_eq!(problem(&p.from, &p.to.join("../from")), Problem::SameFolder);
@@ -372,7 +392,7 @@ mod tests {
     fn stopping_leaves_the_rest() {
         let p = place(&[("a.mp4", "1"), ("b.mp4", "2"), ("c.mp4", "3")]);
         let stop = AtomicBool::new(false);
-        let r = run(&p.from, &p.to, "mp4", &stop, |p| stop.store(p.done == 1, Ordering::Relaxed)).unwrap();
+        let r = run(&p.from, &p.to, &mp4(), &stop, |p| stop.store(p.done == 1, Ordering::Relaxed)).unwrap();
         assert!(r.stopped);
         assert_eq!(r.moved + r.left, 3);
         assert_eq!(names(&p.from).len(), r.left);
@@ -419,7 +439,7 @@ mod tests {
         let here = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
         put(&here.path().join("a/clip.mp4"), "one");
         put(&here.path().join("b/clip.mp4"), "two");
-        let r = run(here.path(), shm.path(), "mp4", &GO, |_| {}).unwrap();
+        let r = run(here.path(), shm.path(), &mp4(), &GO, |_| {}).unwrap();
         assert_eq!((r.moved, r.renamed), (2, 1));
         assert_eq!(names(shm.path()), ["clip (1).mp4", "clip.mp4"]);
         assert_eq!(fs::read_to_string(shm.path().join("clip.mp4")).unwrap(), "one");
@@ -432,7 +452,7 @@ mod tests {
         let p = place(&[("a.mp4", "1")]);
         std::os::unix::fs::symlink(p.from.join("a.mp4"), p.from.join("link.mp4")).unwrap();
         std::os::unix::fs::symlink(&p.from, p.from.join("loop")).unwrap();
-        assert_eq!(run(&p.from, &p.to, "mp4", &GO, |_| {}).unwrap().moved, 1);
+        assert_eq!(run(&p.from, &p.to, &mp4(), &GO, |_| {}).unwrap().moved, 1);
         assert!(p.from.join("link.mp4").symlink_metadata().is_ok());
     }
 }
